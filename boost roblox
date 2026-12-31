@@ -36,7 +36,9 @@ end
 
 ---------------------------------------------------------------- Cấu hình
 local HYSTERESIS = 20
-local CHECKS_PER_FRAME = 1500
+local CHECKS_PER_FRAME = 300   -- số vật kiểm tra khoảng cách mỗi khung hình
+local CHANGES_PER_FRAME = 40   -- số vật được ẩn/hiện mỗi khung hình
+local SCAN_BUDGET = 0.002      -- tối đa 2 ms mỗi khung hình để áp dụng boost
 
 local distances = { cull = 300, players = 250, names = 80 }
 local LIMITS = {
@@ -62,8 +64,8 @@ local FEATURES = {
 
 local PRESETS = {
 	{ name = "Nhẹ",        keys = { "shadows", "effects", "post" } },
-	{ name = "Vừa",        keys = { "shadows", "effects", "post", "water", "plastic", "cull", "fog" } },
-	{ name = "Tối đa",     keys = { "shadows", "effects", "post", "water", "plastic", "cull", "fog", "textures", "lights", "names" } },
+	{ name = "Vừa",        keys = { "shadows", "effects", "post", "water", "plastic" } },
+	{ name = "Tối đa",     keys = { "shadows", "effects", "post", "water", "plastic", "textures", "lights", "names" } },
 	{ name = "Tắt tất cả", keys = {} },
 }
 
@@ -79,18 +81,31 @@ local TEXT = Color3.fromRGB(35, 40, 55)
 local WHITE = Color3.new(1, 1, 1)
 local GRAY = Color3.fromRGB(165, 170, 182)
 
-local enabled, saved, detached, generation = {}, {}, {}, {}
+local enabled, saved, detached = {}, {}, {}
 for _, f in ipairs(FEATURES) do
 	enabled[f.key] = false
 	saved[f.key] = {}
 	detached[f.key] = {}
-	generation[f.key] = 0
+end
+
+local function isCharacter(obj)
+	local model = obj:IsA("Model") and obj or obj:FindFirstAncestorOfClass("Model")
+	while model do
+		if model:FindFirstChildOfClass("Humanoid") then
+			return true
+		end
+		model = model:FindFirstAncestorOfClass("Model")
+	end
+	return false
 end
 
 ---------------------------------------------------------------- Lưu / khôi phục
 local function set(key, obj, prop, value)
 	local record = saved[key][obj]
 	if not record then
+		-- Chỉ kiểm tra nhân vật với vật thật sự sắp bị chỉnh (đỡ tốn CPU).
+		-- "names" chỉ chỉnh tên nên được đụng vào nhân vật.
+		if key ~= "names" and isCharacter(obj) then return end
 		record = {}
 		saved[key][obj] = record
 	end
@@ -101,6 +116,7 @@ local function set(key, obj, prop, value)
 end
 
 local function detach(key, obj)
+	if isCharacter(obj) then return end
 	detached[key][obj] = obj.Parent
 	obj.Parent = nil
 end
@@ -208,38 +224,49 @@ function apply.names(obj)
 	end
 end
 
-local function isCharacter(obj)
-	local model = obj:IsA("Model") and obj or obj:FindFirstAncestorOfClass("Model")
-	while model do
-		if model:FindFirstChildOfClass("Humanoid") then
-			return true
-		end
-		model = model:FindFirstAncestorOfClass("Model")
-	end
-	return false
-end
-
 local function process(key, obj)
-	-- "names" là phần duy nhất được đụng vào nhân vật (chỉ chỉnh tên, không chỉnh skin)
-	if apply[key] and (key == "names" or not isCharacter(obj)) then
+	if apply[key] then
 		pcall(apply[key], obj)
 	end
 end
 
+-- Gộp nhiều mục vào MỘT lượt quét map, có giới hạn thời gian mỗi khung hình
+local pending = {}
+local pass = nil
+
 local function scan(key)
-	generation[key] = generation[key] + 1
-	local myGeneration = generation[key]
-	task.spawn(function()
-		local list = { Lighting }
-		for _, obj in ipairs(Lighting:GetDescendants()) do table.insert(list, obj) end
-		for _, obj in ipairs(Workspace:GetDescendants()) do table.insert(list, obj) end
-		for i, obj in ipairs(list) do
-			if generation[key] ~= myGeneration then return end
-			if obj:IsDescendantOf(game) then process(key, obj) end
-			if i % 2000 == 0 then task.wait() end
-		end
-	end)
+	pending[key] = true
 end
+
+connect(RunService.Heartbeat, function()
+	if not pass then
+		if not next(pending) then return end
+		pass = { keys = pending, list = Workspace:GetDescendants(), i = 1 }
+		pending = {}
+		for _, obj in ipairs(Lighting:GetDescendants()) do table.insert(pass.list, obj) end
+		for key in pairs(pass.keys) do
+			if enabled[key] then
+				process(key, Lighting)
+				process(key, terrain)
+			end
+		end
+	end
+
+	local stop = os.clock() + SCAN_BUDGET
+	while pass.i <= #pass.list and os.clock() < stop do
+		local obj = pass.list[pass.i]
+		if obj:IsDescendantOf(game) then
+			for key in pairs(pass.keys) do
+				if enabled[key] then process(key, obj) end
+			end
+		end
+		pass.i = pass.i + 1
+	end
+
+	if pass.i > #pass.list then
+		pass = nil
+	end
+end)
 
 ---------------------------------------------------------------- Ẩn vật ở xa
 local parts, index, hidden = {}, {}, {}
@@ -279,21 +306,35 @@ local function removePart(part)
 	index[part] = nil
 end
 
+-- Danh sách vật chỉ được tạo khi bật "Ẩn vật ở xa"
+apply.cull = addPart
+
+local function clearCull()
+	for part in pairs(hidden) do setHidden(part, false) end
+	parts, index = {}, {}
+end
+
 local cursor = 0
 connect(RunService.Heartbeat, function()
 	local camera = Workspace.CurrentCamera
 	if not enabled.cull or not camera then return end
 	local camPos = camera.CFrame.Position
 
+	local changes = 0
 	for _ = 1, math.min(CHECKS_PER_FRAME, #parts) do
+		if changes >= CHANGES_PER_FRAME then break end
 		cursor = cursor % #parts + 1
 		local part = parts[cursor]
 		local distance = (part.Position - camPos).Magnitude - part.Size.Magnitude / 2
 
 		if hidden[part] then
-			if distance < distances.cull then setHidden(part, false) end
+			if distance < distances.cull then
+				setHidden(part, false)
+				changes = changes + 1
+			end
 		elseif distance > distances.cull + HYSTERESIS then
 			setHidden(part, true)
+			changes = changes + 1
 		end
 	end
 end)
@@ -326,6 +367,14 @@ local function updatePlayers()
 end
 
 ---------------------------------------------------------------- Giao diện
+local DARK = Color3.fromRGB(15, 18, 28)
+local themed = {} -- [đối tượng] = vai trò màu
+
+local function theme(item, role)
+	themed[item] = role
+	return item
+end
+
 local function new(className, props, parent)
 	local item = Instance.new(className)
 	for prop, value in pairs(props) do
@@ -346,7 +395,7 @@ local function textButton(props, parent)
 		Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = TEXT, AutoButtonColor = true,
 	}
 	for k, v in pairs(props) do base[k] = v end
-	return round(new("TextButton", base, parent), 8)
+	return theme(round(new("TextButton", base, parent), 8), "card")
 end
 
 local function textLabel(props, parent)
@@ -355,7 +404,7 @@ local function textLabel(props, parent)
 		TextColor3 = TEXT, TextXAlignment = Enum.TextXAlignment.Left,
 	}
 	for k, v in pairs(props) do base[k] = v end
-	return new("TextLabel", base, parent)
+	return theme(new("TextLabel", base, parent), "text")
 end
 
 local function makeDraggable(handle, target)
@@ -396,8 +445,9 @@ makeDraggable(hud, hud)
 local window = round(new("Frame", {
 	AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
 	Size = UDim2.fromOffset(600, 370), Visible = false, Active = true,
-	BackgroundColor3 = Color3.fromRGB(225, 232, 244), BackgroundTransparency = 0.15,
+	BackgroundTransparency = 0.08,
 }, gui), 14)
+theme(window, "window")
 local windowStroke = new("UIStroke", { Thickness = 2 }, window)
 
 local camera = Workspace.CurrentCamera
@@ -432,6 +482,7 @@ local searchBox = round(new("TextBox", {
 	BackgroundColor3 = WHITE, BackgroundTransparency = 0.2, Font = Enum.Font.Gotham, TextSize = 13,
 	TextColor3 = TEXT, PlaceholderText = "tìm kiếm...", Text = "", ClearTextOnFocus = false,
 }, tabBar), 8)
+theme(searchBox, "card")
 
 local content = new("ScrollingFrame", {
 	Position = UDim2.fromOffset(60, 80), Size = UDim2.new(1, -68, 1, -128),
@@ -448,9 +499,10 @@ local settingsBar = round(new("Frame", {
 	Position = UDim2.new(0, 60, 1, -42), Size = UDim2.new(1, -68, 0, 36), Visible = false,
 	BackgroundColor3 = WHITE, BackgroundTransparency = 0.1,
 }, window), 8)
+theme(settingsBar, "card")
 local settingLabel = textLabel({ Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -100, 1, 0) }, settingsBar)
-local minus = textButton({ Position = UDim2.new(1, -82, 0, 3), Size = UDim2.fromOffset(36, 30), Text = "-", TextSize = 18 }, settingsBar)
-local plus = textButton({ Position = UDim2.new(1, -40, 0, 3), Size = UDim2.fromOffset(36, 30), Text = "+", TextSize = 18 }, settingsBar)
+local minus = theme(textButton({ Position = UDim2.new(1, -82, 0, 3), Size = UDim2.fromOffset(36, 30), Text = "-", TextSize = 18 }, settingsBar), "soft")
+local plus = theme(textButton({ Position = UDim2.new(1, -40, 0, 3), Size = UDim2.fromOffset(36, 30), Text = "+", TextSize = 18 }, settingsBar), "soft")
 
 local colorPage = new("Frame", {
 	Position = UDim2.fromOffset(60, 48), Size = UDim2.new(1, -68, 1, -56),
@@ -463,17 +515,31 @@ local currentTab, currentPage, settingKey = "Nhanh", "main", nil
 local setFeature -- khai báo trước
 
 local function paint()
-	title.TextColor3 = accent
+	-- Toàn bộ menu pha theo màu đã chọn
+	local ink = accent:Lerp(DARK, 0.75)
+	local palette = {
+		window = accent:Lerp(WHITE, 0.4),
+		card = accent:Lerp(WHITE, 0.85),
+		soft = accent:Lerp(WHITE, 0.6),
+	}
+	for item, role in pairs(themed) do
+		if palette[role] then item.BackgroundColor3 = palette[role] end
+		if item:IsA("TextLabel") or item:IsA("TextButton") or item:IsA("TextBox") then
+			item.TextColor3 = ink
+		end
+	end
+	searchBox.PlaceholderColor3 = accent:Lerp(DARK, 0.4)
+	hud.BackgroundColor3 = accent:Lerp(DARK, 0.6)
 	windowStroke.Color = accent
 	hudStroke.Color = accent
 	content.ScrollBarImageColor3 = accent
 	for name, tab in pairs(tabs) do
 		local active = name == currentTab and searchBox.Text == ""
-		tab.BackgroundColor3 = active and accent or WHITE
-		tab.TextColor3 = active and WHITE or TEXT
+		tab.BackgroundColor3 = active and accent or palette.card
+		tab.TextColor3 = active and WHITE or ink
 	end
-	homeButton.BackgroundColor3 = currentPage == "main" and accent or WHITE
-	colorButton.BackgroundColor3 = currentPage == "color" and accent or WHITE
+	homeButton.BackgroundColor3 = currentPage == "main" and accent or palette.card
+	colorButton.BackgroundColor3 = currentPage == "color" and accent or palette.card
 	for key, switch in pairs(switches) do
 		local on = enabled[key]
 		switch.button.BackgroundColor3 = on and accent or GRAY
@@ -552,9 +618,10 @@ for i, f in ipairs(FEATURES) do
 	local frame = round(new("Frame", {
 		LayoutOrder = 100 + i, BackgroundColor3 = WHITE, BackgroundTransparency = 0.1, BorderSizePixel = 0,
 	}, content), 8)
+	theme(frame, "card")
 	textLabel({ Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -90, 1, 0), Text = f.name }, frame)
 	if f.setting then
-		local gear = textButton({ Position = UDim2.new(1, -78, 0.5, -13), Size = UDim2.fromOffset(26, 26), Text = "⚙", TextSize = 17 }, frame)
+		local gear = theme(textButton({ Position = UDim2.new(1, -78, 0.5, -13), Size = UDim2.fromOffset(26, 26), Text = "⚙", TextSize = 17 }, frame), "soft")
 		gear.Activated:Connect(function() showSetting(f) end)
 	end
 	local button = round(new("TextButton", {
@@ -575,6 +642,7 @@ for i, theme in ipairs(THEMES) do
 		BackgroundColor3 = theme.color, BackgroundTransparency = 0, TextColor3 = WHITE,
 		Font = Enum.Font.GothamBold, TextSize = 15, Text = theme.name,
 	}, colorPage)
+	themed[swatch] = nil -- ô màu giữ nguyên màu của nó
 	swatch.Activated:Connect(function()
 		accent = theme.color
 		paint()
@@ -585,12 +653,9 @@ end
 function setFeature(key, on)
 	if enabled[key] == on then return end
 	enabled[key] = on
-	generation[key] = generation[key] + 1
 
 	if key == "cull" then
-		if not on then
-			for part in pairs(hidden) do setHidden(part, false) end
-		end
+		if on then scan(key) else clearCull() end
 	elseif key == "players" then
 		if not on then
 			for character in pairs(hiddenCharacters) do setCharacterHidden(character, false) end
@@ -620,6 +685,10 @@ connect(RunService.RenderStepped, function(dt)
 	end
 
 	if elapsed >= 0.5 then
+		if not hud.Visible then
+			frames, elapsed = 0, 0
+			return
+		end
 		local ok, ping = pcall(function()
 			return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
 		end)
@@ -637,11 +706,18 @@ ContextActionService:BindActionAtPriority("FPSBoostMenu", function(_, state)
 	return Enum.ContextActionResult.Sink
 end, false, 3000, Enum.KeyCode.RightShift)
 
+local function needsObjects()
+	for key, on in pairs(enabled) do
+		if on and apply[key] then return true end
+	end
+	return false
+end
+
 local function onAdded(obj)
+	if not needsObjects() then return end -- chưa bật gì thì không tốn CPU
 	task.defer(function()
 		if not alive then return end
 		if not (obj:IsDescendantOf(Workspace) or obj:IsDescendantOf(Lighting)) then return end
-		addPart(obj)
 		for key, on in pairs(enabled) do
 			if on then process(key, obj) end
 		end
@@ -670,12 +746,6 @@ unload.OnInvoke = function()
 end
 
 render()
-
-for i, obj in ipairs(Workspace:GetDescendants()) do
-	if not alive then break end
-	if obj:IsDescendantOf(Workspace) then addPart(obj) end
-	if i % 2000 == 0 then task.wait() end
-end
 
 pcall(function()
 	StarterGui:SetCore("SendNotification", { Title = "FPS Boost", Text = "Nhấn Shift phải để mở menu" })
