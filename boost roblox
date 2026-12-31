@@ -1,0 +1,386 @@
+-- FPSBoost Menu (LocalScript)
+-- Đặt trong: StarterPlayer > StarterPlayerScripts
+-- Nhấn Shift PHẢI để mở / đóng menu. Skin, nhân vật, NPC có Humanoid được giữ nguyên.
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local StarterGui = game:GetService("StarterGui")
+local ContextActionService = game:GetService("ContextActionService")
+
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
+local player = Players.LocalPlayer
+local terrain = Workspace.Terrain
+
+local renderDistance = 300
+local HYSTERESIS = 20
+local CHECKS_PER_FRAME = 1500
+
+local FEATURES = {
+	{ key = "shadows",  name = "Tắt bóng đổ" },
+	{ key = "plastic",  name = "Vật liệu trơn" },
+	{ key = "textures", name = "Xóa texture" },
+	{ key = "effects",  name = "Tắt hiệu ứng hạt" },
+	{ key = "lights",   name = "Tắt đèn" },
+	{ key = "post",     name = "Tắt hậu kỳ, mây" },
+	{ key = "water",    name = "Nước đơn giản" },
+	{ key = "cull",     name = "Ẩn vật ở xa" },
+	{ key = "fog",      name = "Sương rìa (cần tắt hậu kỳ)" },
+}
+
+local enabled, saved, detached, generation = {}, {}, {}, {}
+for _, f in ipairs(FEATURES) do
+	enabled[f.key] = false
+	saved[f.key] = {}
+	detached[f.key] = {}
+	generation[f.key] = 0
+end
+
+---------------------------------------------------------------- Lưu / khôi phục
+local function set(key, obj, prop, value)
+	local record = saved[key][obj]
+	if not record then
+		record = {}
+		saved[key][obj] = record
+	end
+	if record[prop] == nil then
+		record[prop] = obj[prop]
+	end
+	obj[prop] = value
+end
+
+local function detach(key, obj)
+	detached[key][obj] = obj.Parent
+	obj.Parent = nil
+end
+
+local function restoreObject(key, obj)
+	local record = saved[key][obj]
+	if not record then return end
+	for prop, value in pairs(record) do
+		pcall(function() obj[prop] = value end)
+	end
+	saved[key][obj] = nil
+end
+
+local function restoreAll(key)
+	for obj in pairs(saved[key]) do
+		restoreObject(key, obj)
+	end
+	for obj, parent in pairs(detached[key]) do
+		if parent:IsDescendantOf(game) then
+			pcall(function() obj.Parent = parent end)
+		end
+		detached[key][obj] = nil
+	end
+end
+
+---------------------------------------------------------------- Các phần boost
+local apply = {}
+
+local function isPart(obj)
+	return obj:IsA("BasePart") and obj ~= terrain
+end
+
+function apply.shadows(obj)
+	if obj == Lighting then
+		set("shadows", obj, "GlobalShadows", false)
+	elseif isPart(obj) then
+		set("shadows", obj, "CastShadow", false)
+	end
+end
+
+function apply.plastic(obj)
+	if isPart(obj) then
+		set("plastic", obj, "Material", Enum.Material.SmoothPlastic)
+		set("plastic", obj, "Reflectance", 0)
+	end
+end
+
+function apply.textures(obj)
+	if obj:IsA("MeshPart") then
+		set("textures", obj, "TextureID", "")
+	elseif obj:IsA("SpecialMesh") then
+		set("textures", obj, "TextureId", "")
+	elseif obj:IsA("Decal") then
+		set("textures", obj, "Transparency", 1)
+	elseif obj:IsA("SurfaceAppearance") then
+		detach("textures", obj)
+	end
+end
+
+function apply.effects(obj)
+	if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam")
+		or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
+		set("effects", obj, "Enabled", false)
+	end
+end
+
+function apply.lights(obj)
+	if obj:IsA("Light") then
+		set("lights", obj, "Enabled", false)
+	end
+end
+
+function apply.post(obj)
+	if obj:IsA("PostEffect") or obj:IsA("Clouds") then
+		set("post", obj, "Enabled", false)
+	elseif obj:IsA("Atmosphere") then
+		detach("post", obj)
+	end
+end
+
+function apply.water(obj)
+	if obj == terrain then
+		set("water", obj, "WaterWaveSize", 0)
+		set("water", obj, "WaterWaveSpeed", 0)
+		set("water", obj, "WaterReflectance", 0)
+	end
+end
+
+function apply.fog(obj)
+	if obj == Lighting then
+		set("fog", obj, "FogStart", renderDistance * 0.7)
+		set("fog", obj, "FogEnd", renderDistance)
+	end
+end
+
+local function isCharacter(obj)
+	local model = obj:IsA("Model") and obj or obj:FindFirstAncestorOfClass("Model")
+	while model do
+		if model:FindFirstChildOfClass("Humanoid") then
+			return true
+		end
+		model = model:FindFirstAncestorOfClass("Model")
+	end
+	return false
+end
+
+local function process(key, obj)
+	if apply[key] and not isCharacter(obj) then
+		pcall(apply[key], obj)
+	end
+end
+
+---------------------------------------------------------------- Ẩn vật ở xa
+local parts, index, hidden = {}, {}, {}
+
+local function setHidden(part, hide)
+	local value = hide and 1 or 0
+	part.LocalTransparencyModifier = value
+	for _, child in ipairs(part:GetChildren()) do
+		if child:IsA("Decal") then
+			child.LocalTransparencyModifier = value
+		end
+	end
+	hidden[part] = hide or nil
+end
+
+local function addPart(obj)
+	if not isPart(obj) or index[obj] or isCharacter(obj) then return end
+	table.insert(parts, obj)
+	index[obj] = #parts
+end
+
+local function removePart(part)
+	local i = index[part]
+	if not i then return end
+	if hidden[part] then setHidden(part, false) end
+	local last = table.remove(parts)
+	if last ~= part then
+		parts[i] = last
+		index[last] = i
+	end
+	index[part] = nil
+end
+
+local cursor = 0
+RunService.Heartbeat:Connect(function()
+	local camera = Workspace.CurrentCamera
+	if not enabled.cull or not camera then return end
+	local camPos = camera.CFrame.Position
+
+	for _ = 1, math.min(CHECKS_PER_FRAME, #parts) do
+		cursor = cursor % #parts + 1
+		local part = parts[cursor]
+		local distance = (part.Position - camPos).Magnitude - part.Size.Magnitude / 2
+
+		if hidden[part] then
+			if distance < renderDistance then setHidden(part, false) end
+		elseif distance > renderDistance + HYSTERESIS then
+			setHidden(part, true)
+		end
+	end
+end)
+
+---------------------------------------------------------------- Bật / tắt
+local buttons = {}
+
+local function refresh(key)
+	local on = enabled[key]
+	local button = buttons[key]
+	button.Text = button:GetAttribute("Label") .. (on and ":  BẬT" or ":  TẮT")
+	button.BackgroundColor3 = on and Color3.fromRGB(40, 140, 80) or Color3.fromRGB(60, 60, 68)
+end
+
+local function setFeature(key, on)
+	if enabled[key] == on then return end
+	enabled[key] = on
+	generation[key] = generation[key] + 1
+	local myGeneration = generation[key]
+	refresh(key)
+
+	if key == "cull" then
+		if not on then
+			for part in pairs(hidden) do setHidden(part, false) end
+		end
+	elseif on then
+		task.spawn(function()
+			local list = { Lighting }
+			for _, obj in ipairs(Lighting:GetDescendants()) do table.insert(list, obj) end
+			for _, obj in ipairs(Workspace:GetDescendants()) do table.insert(list, obj) end
+			for i, obj in ipairs(list) do
+				if generation[key] ~= myGeneration then return end
+				if obj:IsDescendantOf(game) then process(key, obj) end
+				if i % 2000 == 0 then task.wait() end
+			end
+		end)
+	else
+		restoreAll(key)
+	end
+end
+
+---------------------------------------------------------------- Menu
+local gui = Instance.new("ScreenGui")
+gui.Name = "FPSBoostMenu"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 100
+gui.Enabled = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local frame = Instance.new("Frame")
+frame.AnchorPoint = Vector2.new(0.5, 0.5)
+frame.Position = UDim2.fromScale(0.5, 0.5)
+frame.Size = UDim2.fromOffset(290, 0)
+frame.AutomaticSize = Enum.AutomaticSize.Y
+frame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+frame.Parent = gui
+Instance.new("UICorner", frame)
+
+local layout = Instance.new("UIListLayout", frame)
+layout.Padding = UDim.new(0, 4)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+
+local padding = Instance.new("UIPadding", frame)
+padding.PaddingTop = UDim.new(0, 8)
+padding.PaddingBottom = UDim.new(0, 8)
+padding.PaddingLeft = UDim.new(0, 8)
+padding.PaddingRight = UDim.new(0, 8)
+
+local order = 0
+local function make(className, text, parent)
+	order = order + 1
+	local item = Instance.new(className)
+	item.LayoutOrder = order
+	item.Size = UDim2.new(1, 0, 0, 30)
+	item.BackgroundColor3 = Color3.fromRGB(60, 60, 68)
+	item.BorderSizePixel = 0
+	item.TextColor3 = Color3.new(1, 1, 1)
+	item.Font = Enum.Font.GothamMedium
+	item.TextSize = 14
+	item.Text = text
+	item.Parent = parent or frame
+	Instance.new("UICorner", item)
+	return item
+end
+
+make("TextLabel", "FPS BOOST  (Shift phải để đóng)")
+
+for _, f in ipairs(FEATURES) do
+	local button = make("TextButton", "")
+	button:SetAttribute("Label", f.name)
+	buttons[f.key] = button
+	refresh(f.key)
+	button.Activated:Connect(function()
+		setFeature(f.key, not enabled[f.key])
+	end)
+end
+
+-- Chỉnh tầm nhìn
+order = order + 1
+local row = Instance.new("Frame")
+row.LayoutOrder = order
+row.Size = UDim2.new(1, 0, 0, 30)
+row.BackgroundTransparency = 1
+row.Parent = frame
+
+local minus = make("TextButton", "-", row)
+minus.Size = UDim2.new(0, 40, 1, 0)
+local label = make("TextLabel", "Tầm nhìn: " .. renderDistance, row)
+label.Size = UDim2.new(1, -88, 1, 0)
+label.Position = UDim2.fromOffset(44, 0)
+local plus = make("TextButton", "+", row)
+plus.Size = UDim2.new(0, 40, 1, 0)
+plus.Position = UDim2.new(1, -40, 0, 0)
+
+local function changeDistance(delta)
+	renderDistance = math.clamp(renderDistance + delta, 100, 2000)
+	label.Text = "Tầm nhìn: " .. renderDistance
+	if enabled.fog then apply.fog(Lighting) end
+end
+minus.Activated:Connect(function() changeDistance(-50) end)
+plus.Activated:Connect(function() changeDistance(50) end)
+
+local allOn = make("TextButton", "Bật tất cả")
+allOn.Modal = true -- giải phóng chuột khi menu đang mở (góc nhìn thứ nhất)
+allOn.Activated:Connect(function()
+	for _, f in ipairs(FEATURES) do setFeature(f.key, true) end
+end)
+
+make("TextButton", "Tắt tất cả").Activated:Connect(function()
+	for _, f in ipairs(FEATURES) do setFeature(f.key, false) end
+end)
+
+-- Ưu tiên cao hơn Shift Lock mặc định để Shift phải chỉ mở menu
+ContextActionService:BindActionAtPriority("FPSBoostMenu", function(_, state)
+	if state == Enum.UserInputState.Begin then
+		gui.Enabled = not gui.Enabled
+	end
+	return Enum.ContextActionResult.Sink
+end, false, 3000, Enum.KeyCode.RightShift)
+
+---------------------------------------------------------------- Theo dõi vật mới
+local function onAdded(obj)
+	task.defer(function()
+		if not (obj:IsDescendantOf(Workspace) or obj:IsDescendantOf(Lighting)) then return end
+		addPart(obj)
+		for key, on in pairs(enabled) do
+			if on then process(key, obj) end
+		end
+	end)
+end
+
+local function onRemoving(obj)
+	if obj:IsA("BasePart") then removePart(obj) end
+	for key in pairs(saved) do
+		restoreObject(key, obj)
+	end
+end
+
+Workspace.DescendantAdded:Connect(onAdded)
+Lighting.DescendantAdded:Connect(onAdded)
+Workspace.DescendantRemoving:Connect(onRemoving)
+Lighting.DescendantRemoving:Connect(onRemoving)
+
+for i, obj in ipairs(Workspace:GetDescendants()) do
+	if obj:IsDescendantOf(Workspace) then addPart(obj) end
+	if i % 2000 == 0 then task.wait() end
+end
+
+pcall(function()
+	StarterGui:SetCore("SendNotification", { Title = "FPS Boost", Text = "Nhấn Shift phải để mở menu" })
+end)
