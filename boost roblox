@@ -1,15 +1,7 @@
 --[[
-    ███╗   ███╗███████╗██╗  ██╗██╗  ██╗
-    ████╗ ████║██╔════╝╚██╗██╔╝╚██╗██╔╝
-    ██╔████╔██║█████╗   ╚███╔╝  ╚███╔╝
-    ██║╚██╔╝██║██╔══╝   ██╔██╗  ██╔██╗
-    ██║ ╚═╝ ██║███████╗██╔╝ ██╗██╔╝ ██╗
-    ╚═╝     ╚═╝╚══════╝╚═╝  ╚═╝╚═╝  ╚═╝
-    MEXX OPTIMIZE v2.1.0 (Roblox Luau)
-
-    Controls:
-      RightShift  - Show / Hide Menu
-      F8          - Panic / Restore All Originals
+    MEXX OPTIMIZE (Slim / Real-Only Edition)
+    RightShift : Mở / Tắt menu
+    F8         : Panic / Khôi phục gốc toàn bộ
 ]]
 
 local Players = game:GetService("Players")
@@ -22,32 +14,22 @@ local UserInputService = game:GetService("UserInputService")
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
--- =========================================================================
--- CLEANUP PREVIOUS INSTANCE (prevents stacked connections / duplicate GUIs)
--- =========================================================================
+-- Dọn bản cũ nếu chạy lại script
 local GUI_NAME = "MexxOptimizeGui"
 local oldGui = PlayerGui:FindFirstChild(GUI_NAME)
 if oldGui then
-    local shutdown = oldGui:FindFirstChild("MexxShutdown")
-    if shutdown and shutdown:IsA("BindableEvent") then
-        shutdown:Fire()
-    end
+    local ev = oldGui:FindFirstChild("MexxShutdown")
+    if ev and ev:IsA("BindableEvent") then ev:Fire() end
     task.wait()
-    if oldGui.Parent then
-        oldGui:Destroy()
-    end
+    if oldGui.Parent then oldGui:Destroy() end
 end
 
--- =========================================================================
--- THEME (matched to reference dark navy / electric blue UI)
--- =========================================================================
 local THEME = {
     BgMain       = Color3.fromRGB(9, 13, 21),
     BgSidebar    = Color3.fromRGB(7, 10, 17),
     BgCard       = Color3.fromRGB(13, 18, 29),
     BgCardHover  = Color3.fromRGB(17, 24, 38),
     BgCardActive = Color3.fromRGB(14, 24, 42),
-    BgInput      = Color3.fromRGB(11, 16, 26),
     Border       = Color3.fromRGB(27, 38, 56),
     BorderActive = Color3.fromRGB(38, 104, 194),
     Accent       = Color3.fromRGB(30, 144, 255),
@@ -56,224 +38,75 @@ local THEME = {
     TextMuted    = Color3.fromRGB(108, 126, 154),
     TextDim      = Color3.fromRGB(70, 84, 108),
     ToggleOff    = Color3.fromRGB(30, 39, 55),
-    StarOn       = Color3.fromRGB(255, 204, 64),
     Good         = Color3.fromRGB(56, 214, 132),
     Warn         = Color3.fromRGB(255, 178, 64),
     Bad          = Color3.fromRGB(255, 92, 92),
 }
 
--- =========================================================================
--- WEAK-KEYED ORIGINAL STATE CACHES (zero memory leaks, full restore)
--- =========================================================================
-local function weakTable()
+local function weak()
     return setmetatable({}, { __mode = "k" })
 end
 
+-- Weak cache: tự dọn bộ nhớ khi part bị xóa, vẫn khôi phục gốc được
 local Cache = {
-    Material     = weakTable(),
-    Reflectance  = weakTable(),
-    CastShadow   = weakTable(),
-    DecalTrans   = weakTable(),
-    MeshTex      = weakTable(),
-    Enabled      = weakTable(),
-    Visible      = weakTable(),
-    GuiEnabled   = weakTable(),
-    SoundVol     = weakTable(),
-    Atmosphere   = weakTable(),
+    Material     = weak(),
+    Reflectance  = weak(),
+    CastShadow   = weak(),
+    DecalTrans   = weak(),
+    Enabled      = weak(),
+    Visible      = weak(),
+    GuiEnabled   = weak(),
+    Atmosphere   = weak(),
     TerrainWater = nil,
-    TerrainDeco  = nil,
     GlobalShadow = nil,
-    FogEnd       = nil,
-    QualityLevel = nil,
-    CameraFOV    = nil,
 }
 
-local function countWeakCache()
-    local total = 0
-    for _, tbl in pairs(Cache) do
-        if type(tbl) == "table" then
-            for _ in pairs(tbl) do
-                total += 1
-            end
-        end
-    end
-    return total
-end
-
--- =========================================================================
--- CONNECTION & LIFECYCLE MANAGER
--- =========================================================================
-local Connections = {}
-local Alive = true
-
+local Connections, Alive = {}, true
 local function track(conn)
-    if conn then
-        table.insert(Connections, conn)
-    end
+    if conn then table.insert(Connections, conn) end
     return conn
 end
-
 local function disconnectAll()
     Alive = false
-    for _, conn in ipairs(Connections) do
-        pcall(function()
-            conn:Disconnect()
-        end)
-    end
+    for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
     table.clear(Connections)
 end
 
--- =========================================================================
--- MODULE DEFINITIONS & STATE
--- =========================================================================
-local CATEGORIES = {
-    { id = "ALL",       label = "ALL" },
-    { id = "GRAPHICS",  label = "GRAPHICS" },
-    { id = "WORLD",     label = "WORLD" },
-    { id = "EFFECTS",   label = "EFFECTS" },
-    { id = "RENDER",    label = "RENDER" },
-    { id = "CLIENT",    label = "CLIENT" },
-    { id = "FAVORITES", label = "FAVORITES" },
-}
-
+-- Chỉ giữ các module thật sự giảm tải GPU/CPU trong game live
 local MODULES = {
-    -- GRAPHICS
-    { id = "global_shadows", cat = "GRAPHICS", name = "GLOBAL SHADOWS",    desc = "Disables world sunlight shadows",                presetMax = true },
-    { id = "part_shadows",   cat = "GRAPHICS", name = "PART SHADOWS",      desc = "Sets CastShadow false on BaseParts",             presetMax = true },
-    { id = "post_fx",        cat = "GRAPHICS", name = "POST-PROCESSING",   desc = "Turns off Bloom, Blur, SunRays, DOF",            presetMax = true },
-    { id = "atmosphere",     cat = "GRAPHICS", name = "ATMOSPHERE & HAZE", desc = "Zeroes Atmosphere density, glare & haze",        presetMax = true },
-    { id = "render_quality", cat = "GRAPHICS", name = "RENDER QUALITY",    desc = "Forces low engine rendering level",              presetMax = true,
-      options = { 1, 2, 3, 5 }, optIndex = 1, optPrefix = "L" },
-    { id = "dynamic_lights", cat = "GRAPHICS", name = "DYNAMIC LIGHTS",    desc = "Disables Point, Spot & Surface lights",          presetMax = true },
-
-    -- WORLD
-    { id = "flatten_water",  cat = "WORLD",    name = "FLATTEN WATER",     desc = "Removes water waves, speed & reflections",       presetMax = true },
-    { id = "terrain_grass",  cat = "WORLD",    name = "TERRAIN GRASS",     desc = "Disables 3D terrain grass decoration",           presetMax = true },
-    { id = "clouds",         cat = "WORLD",    name = "3D CLOUDS",         desc = "Disables volumetric Terrain Clouds",             presetMax = true },
-    { id = "smooth_mat",     cat = "WORLD",    name = "SMOOTH MATERIALS",  desc = "Converts parts to SmoothPlastic",                presetMax = true },
-    { id = "replace_glass",  cat = "WORLD",    name = "SIMPLIFY GLASS",    desc = "Replaces heavy Glass shader with SmoothPlastic", presetMax = true },
-    { id = "no_reflect",     cat = "WORLD",    name = "NO REFLECTIONS",    desc = "Zeroes Reflectance on all BaseParts",            presetMax = true },
-    { id = "hide_decals",    cat = "WORLD",    name = "HIDE DECALS & TEX", desc = "Sets Decal & Texture transparency to 1",         presetMax = false },
-    { id = "strip_meshes",   cat = "WORLD",    name = "STRIP MESH TEX",    desc = "Clears MeshPart TextureID (if permitted)",       presetMax = false },
-
-    -- EFFECTS
-    { id = "particles",      cat = "EFFECTS",  name = "PARTICLES",         desc = "Disables all ParticleEmitter instances",         presetMax = true },
-    { id = "trails_beams",   cat = "EFFECTS",  name = "TRAILS & BEAMS",    desc = "Turns off Trail & Beam rendering",               presetMax = true },
-    { id = "fire_smoke",     cat = "EFFECTS",  name = "FIRE & SMOKE",      desc = "Disables Fire, Smoke & Sparkles",                presetMax = true },
-    { id = "explosions",     cat = "EFFECTS",  name = "EXPLOSIONS",        desc = "Hides Explosion visual flashes",                 presetMax = true },
-
-    -- RENDER
-    { id = "custom_fov",     cat = "RENDER",   name = "CUSTOM FOV",        desc = "Overrides camera field of view",                 presetMax = false,
-      options = { 80, 90, 100, 110, 120 }, optIndex = 2, optPrefix = "" },
-    { id = "color_correct",  cat = "RENDER",   name = "COLOR CORRECTION",  desc = "Disables ColorCorrection post-effect",           presetMax = false },
-    { id = "hide_world_gui", cat = "RENDER",   name = "HIDE WORLD GUIS",   desc = "Hides SurfaceGui & BillboardGui in world",       presetMax = false },
-    { id = "disable_fog",    cat = "RENDER",   name = "DISABLE FOG",       desc = "Extends FogEnd distance cleanly",                presetMax = false },
-
-    -- CLIENT
-    { id = "auto_optimize",  cat = "CLIENT",   name = "AUTO-OPTIMIZE",     desc = "Optimizes newly spawned parts & effects",        presetMax = true,  default = true },
-    { id = "protect_char",   cat = "CLIENT",   name = "PROTECT MY AVATAR", desc = "Skips your character for materials & decals",    presetMax = true,  default = true },
-    { id = "mute_ambient",   cat = "CLIENT",   name = "MUTE AMBIENT SFX",  desc = "Mutes looped Sounds inside Workspace",           presetMax = false },
+    { id = "global_shadows", name = "GLOBAL SHADOWS",   desc = "Tắt bóng đổ mặt trời toàn map",          max = true },
+    { id = "part_shadows",   name = "PART SHADOWS",     desc = "Tắt CastShadow trên BasePart",           max = true },
+    { id = "post_fx",        name = "POST-PROCESSING",  desc = "Tắt Bloom, Blur, SunRays, DOF",          max = true },
+    { id = "atmosphere",     name = "ATMOSPHERE",       desc = "Đưa Density, Glare, Haze về 0",          max = true },
+    { id = "dynamic_lights", name = "DYNAMIC LIGHTS",   desc = "Tắt Point, Spot & SurfaceLight",         max = true },
+    { id = "flatten_water",  name = "FLATTEN WATER",    desc = "Bỏ sóng, tốc độ & phản chiếu nước",      max = true },
+    { id = "clouds",         name = "3D CLOUDS",        desc = "Tắt mây khối dưới Terrain",              max = true },
+    { id = "smooth_mat",     name = "SMOOTH MATERIALS", desc = "SmoothPlastic + tắt Reflectance",        max = true },
+    { id = "vfx",            name = "VFX & PARTICLES",  desc = "Tắt Particle, Trail, Beam, Fire, Smoke", max = true },
+    { id = "hide_decals",    name = "HIDE DECALS",      desc = "Ẩn Decal & Texture (xấu hơn nhưng nhẹ)", max = false },
+    { id = "hide_world_gui", name = "HIDE WORLD GUIS",  desc = "Ẩn SurfaceGui & BillboardGui trong map", max = false },
+    { id = "auto_optimize",  name = "AUTO-OPTIMIZE",    desc = "Tự áp dụng cho vật thể mới spawn",       max = true, default = true },
 }
 
 local State = {}
-local Favorites = {
-    particles = true,
-    global_shadows = true,
-    custom_fov = true,
-}
-local ModuleById = {}
+for _, m in ipairs(MODULES) do State[m.id] = m.default == true end
 
-for _, m in ipairs(MODULES) do
-    State[m.id] = m.default == true
-    ModuleById[m.id] = m
+local function safeSet(obj, prop, val)
+    pcall(function() obj[prop] = val end)
 end
 
--- =========================================================================
--- OPTIMIZER ENGINE (reconciled, non-destructive, epoch-guarded)
--- =========================================================================
-local scanEpoch = 0
-
-local function isInLocalCharacter(obj)
-    if not State.protect_char then return false end
+local function isLocalChar(obj)
     local char = LocalPlayer.Character
     return char ~= nil and obj:IsDescendantOf(char)
 end
 
-local function safeSet(obj, prop, val)
-    pcall(function()
-        obj[prop] = val
-    end)
-end
-
-local function reconcileBasePart(obj)
-    if obj:IsA("Terrain") then return end
-    local protect = isInLocalCharacter(obj)
-
-    -- Shadows
-    if State.part_shadows and not protect then
-        if Cache.CastShadow[obj] == nil then
-            Cache.CastShadow[obj] = obj.CastShadow
-        end
-        safeSet(obj, "CastShadow", false)
-    elseif Cache.CastShadow[obj] ~= nil then
-        safeSet(obj, "CastShadow", Cache.CastShadow[obj])
-        Cache.CastShadow[obj] = nil
-    end
-
-    -- Reflectance
-    if State.no_reflect and not protect then
-        if Cache.Reflectance[obj] == nil then
-            Cache.Reflectance[obj] = obj.Reflectance
-        end
-        safeSet(obj, "Reflectance", 0)
-    elseif Cache.Reflectance[obj] ~= nil then
-        safeSet(obj, "Reflectance", Cache.Reflectance[obj])
-        Cache.Reflectance[obj] = nil
-    end
-
-    -- Material (unified so Smooth Materials & Simplify Glass never conflict)
-    local wantSmooth = State.smooth_mat and not protect
-    local wantGlass = State.replace_glass and not protect
-    local origMat = Cache.Material[obj]
-
-    if wantSmooth or (wantGlass and (origMat == Enum.Material.Glass or obj.Material == Enum.Material.Glass)) then
-        if origMat == nil then
-            Cache.Material[obj] = obj.Material
-        end
-        safeSet(obj, "Material", Enum.Material.SmoothPlastic)
-    elseif origMat ~= nil then
-        safeSet(obj, "Material", origMat)
-        Cache.Material[obj] = nil
-    end
-
-    -- MeshPart TextureID (guarded with pcall for live-client safety)
-    if obj:IsA("MeshPart") then
-        if State.strip_meshes and not protect then
-            if Cache.MeshTex[obj] == nil then
-                local ok, tex = pcall(function() return obj.TextureID end)
-                if ok and tex ~= "" then
-                    Cache.MeshTex[obj] = tex
-                end
-            end
-            if Cache.MeshTex[obj] ~= nil then
-                safeSet(obj, "TextureID", "")
-            end
-        elseif Cache.MeshTex[obj] ~= nil then
-            safeSet(obj, "TextureID", Cache.MeshTex[obj])
-            Cache.MeshTex[obj] = nil
-        end
-    end
-end
-
-local function reconcileToggleEnabled(obj, activeFlag)
-    if activeFlag then
-        if Cache.Enabled[obj] == nil then
-            Cache.Enabled[obj] = obj.Enabled
-        end
-        safeSet(obj, "Enabled", false)
-    elseif Cache.Enabled[obj] ~= nil then
-        safeSet(obj, "Enabled", Cache.Enabled[obj])
-        Cache.Enabled[obj] = nil
+local function setBool(obj, prop, active, store)
+    if active then
+        if store[obj] == nil then store[obj] = obj[prop] end
+        safeSet(obj, prop, false)
+    elseif store[obj] ~= nil then
+        safeSet(obj, prop, store[obj])
+        store[obj] = nil
     end
 end
 
@@ -281,140 +114,86 @@ local function reconcileObject(obj)
     if not obj or not obj.Parent then return end
 
     if obj:IsA("BasePart") then
-        reconcileBasePart(obj)
-    elseif obj:IsA("Decal") or obj:IsA("Texture") then
-        if State.hide_decals and not isInLocalCharacter(obj) then
-            if Cache.DecalTrans[obj] == nil then
-                Cache.DecalTrans[obj] = obj.Transparency
+        if obj:IsA("Terrain") or isLocalChar(obj) then return end
+
+        setBool(obj, "CastShadow", State.part_shadows, Cache.CastShadow)
+
+        if State.smooth_mat then
+            if Cache.Material[obj] == nil then Cache.Material[obj] = obj.Material end
+            if Cache.Reflectance[obj] == nil then Cache.Reflectance[obj] = obj.Reflectance end
+            safeSet(obj, "Material", Enum.Material.SmoothPlastic)
+            safeSet(obj, "Reflectance", 0)
+        else
+            if Cache.Material[obj] ~= nil then
+                safeSet(obj, "Material", Cache.Material[obj])
+                Cache.Material[obj] = nil
             end
+            if Cache.Reflectance[obj] ~= nil then
+                safeSet(obj, "Reflectance", Cache.Reflectance[obj])
+                Cache.Reflectance[obj] = nil
+            end
+        end
+    elseif obj:IsA("Decal") or obj:IsA("Texture") then
+        if isLocalChar(obj) then return end
+        if State.hide_decals then
+            if Cache.DecalTrans[obj] == nil then Cache.DecalTrans[obj] = obj.Transparency end
             safeSet(obj, "Transparency", 1)
         elseif Cache.DecalTrans[obj] ~= nil then
             safeSet(obj, "Transparency", Cache.DecalTrans[obj])
             Cache.DecalTrans[obj] = nil
         end
-    elseif obj:IsA("ParticleEmitter") then
-        reconcileToggleEnabled(obj, State.particles)
-    elseif obj:IsA("Trail") or obj:IsA("Beam") then
-        reconcileToggleEnabled(obj, State.trails_beams)
-    elseif obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
-        reconcileToggleEnabled(obj, State.fire_smoke)
+    elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam")
+        or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
+        setBool(obj, "Enabled", State.vfx, Cache.Enabled)
     elseif obj:IsA("Explosion") then
-        if State.explosions then
-            if Cache.Visible[obj] == nil then
-                Cache.Visible[obj] = obj.Visible
-            end
-            safeSet(obj, "Visible", false)
-        elseif Cache.Visible[obj] ~= nil then
-            safeSet(obj, "Visible", Cache.Visible[obj])
-            Cache.Visible[obj] = nil
-        end
+        setBool(obj, "Visible", State.vfx, Cache.Visible)
     elseif obj:IsA("PointLight") or obj:IsA("SpotLight") or obj:IsA("SurfaceLight") then
-        reconcileToggleEnabled(obj, State.dynamic_lights)
+        setBool(obj, "Enabled", State.dynamic_lights, Cache.Enabled)
     elseif obj:IsA("SurfaceGui") or obj:IsA("BillboardGui") then
-        if State.hide_world_gui then
-            if Cache.GuiEnabled[obj] == nil then
-                Cache.GuiEnabled[obj] = obj.Enabled
-            end
-            safeSet(obj, "Enabled", false)
-        elseif Cache.GuiEnabled[obj] ~= nil then
-            safeSet(obj, "Enabled", Cache.GuiEnabled[obj])
-            Cache.GuiEnabled[obj] = nil
-        end
-    elseif obj:IsA("Sound") then
-        if State.mute_ambient and obj.Looped then
-            if Cache.SoundVol[obj] == nil then
-                Cache.SoundVol[obj] = obj.Volume
-            end
-            safeSet(obj, "Volume", 0)
-        elseif Cache.SoundVol[obj] ~= nil then
-            safeSet(obj, "Volume", Cache.SoundVol[obj])
-            Cache.SoundVol[obj] = nil
-        end
+        setBool(obj, "Enabled", State.hide_world_gui, Cache.GuiEnabled)
     elseif obj:IsA("Clouds") then
-        reconcileToggleEnabled(obj, State.clouds)
+        setBool(obj, "Enabled", State.clouds, Cache.Enabled)
     end
 end
 
-local function reconcileLightingObj(obj)
+local function reconcileLighting(obj)
     if not obj or not obj.Parent then return end
-
     if obj:IsA("Atmosphere") then
         if State.atmosphere then
             if Cache.Atmosphere[obj] == nil then
-                Cache.Atmosphere[obj] = {
-                    Density = obj.Density,
-                    Glare = obj.Glare,
-                    Haze = obj.Haze,
-                }
+                Cache.Atmosphere[obj] = { D = obj.Density, G = obj.Glare, H = obj.Haze }
             end
             safeSet(obj, "Density", 0)
             safeSet(obj, "Glare", 0)
             safeSet(obj, "Haze", 0)
         elseif Cache.Atmosphere[obj] ~= nil then
-            local orig = Cache.Atmosphere[obj]
-            safeSet(obj, "Density", orig.Density)
-            safeSet(obj, "Glare", orig.Glare)
-            safeSet(obj, "Haze", orig.Haze)
+            local o = Cache.Atmosphere[obj]
+            safeSet(obj, "Density", o.D)
+            safeSet(obj, "Glare", o.G)
+            safeSet(obj, "Haze", o.H)
             Cache.Atmosphere[obj] = nil
         end
-    elseif obj:IsA("ColorCorrectionEffect") then
-        reconcileToggleEnabled(obj, State.color_correct)
     elseif obj:IsA("PostEffect") then
-        reconcileToggleEnabled(obj, State.post_fx)
+        setBool(obj, "Enabled", State.post_fx, Cache.Enabled)
     end
 end
 
 local function applyGlobals()
-    -- Global Shadows
     if State.global_shadows then
-        if Cache.GlobalShadow == nil then
-            Cache.GlobalShadow = Lighting.GlobalShadows
-        end
+        if Cache.GlobalShadow == nil then Cache.GlobalShadow = Lighting.GlobalShadows end
         safeSet(Lighting, "GlobalShadows", false)
     elseif Cache.GlobalShadow ~= nil then
         safeSet(Lighting, "GlobalShadows", Cache.GlobalShadow)
         Cache.GlobalShadow = nil
     end
 
-    -- Fog
-    if State.disable_fog then
-        if Cache.FogEnd == nil then
-            Cache.FogEnd = Lighting.FogEnd
-        end
-        safeSet(Lighting, "FogEnd", 9e9)
-    elseif Cache.FogEnd ~= nil then
-        safeSet(Lighting, "FogEnd", Cache.FogEnd)
-        Cache.FogEnd = nil
-    end
-
-    -- Quality Level (permission-safe)
-    if State.render_quality then
-        pcall(function()
-            local r = settings().Rendering
-            if Cache.QualityLevel == nil then
-                Cache.QualityLevel = r.QualityLevel
-            end
-            local mod = ModuleById.render_quality
-            local lvl = mod.options[mod.optIndex] or 1
-            r.QualityLevel = Enum.QualityLevel[string.format("Level%02d", lvl)]
-        end)
-    elseif Cache.QualityLevel ~= nil then
-        pcall(function()
-            settings().Rendering.QualityLevel = Cache.QualityLevel
-        end)
-        Cache.QualityLevel = nil
-    end
-
-    -- Terrain Water & Grass
     local terrain = Workspace:FindFirstChildOfClass("Terrain")
     if terrain then
         if State.flatten_water then
             if Cache.TerrainWater == nil then
                 Cache.TerrainWater = {
-                    WaveSize = terrain.WaterWaveSize,
-                    WaveSpeed = terrain.WaterWaveSpeed,
-                    Reflectance = terrain.WaterReflectance,
-                    Transparency = terrain.WaterTransparency,
+                    terrain.WaterWaveSize, terrain.WaterWaveSpeed,
+                    terrain.WaterReflectance, terrain.WaterTransparency,
                 }
             end
             safeSet(terrain, "WaterWaveSize", 0)
@@ -423,971 +202,367 @@ local function applyGlobals()
             safeSet(terrain, "WaterTransparency", 0)
         elseif Cache.TerrainWater ~= nil then
             local w = Cache.TerrainWater
-            safeSet(terrain, "WaterWaveSize", w.WaveSize)
-            safeSet(terrain, "WaterWaveSpeed", w.WaveSpeed)
-            safeSet(terrain, "WaterReflectance", w.Reflectance)
-            safeSet(terrain, "WaterTransparency", w.Transparency)
+            safeSet(terrain, "WaterWaveSize", w[1])
+            safeSet(terrain, "WaterWaveSpeed", w[2])
+            safeSet(terrain, "WaterReflectance", w[3])
+            safeSet(terrain, "WaterTransparency", w[4])
             Cache.TerrainWater = nil
         end
-
-        if State.terrain_grass then
-            pcall(function()
-                if Cache.TerrainDeco == nil then
-                    Cache.TerrainDeco = terrain.Decoration
-                end
-                terrain.Decoration = false
-            end)
-        elseif Cache.TerrainDeco ~= nil then
-            pcall(function()
-                terrain.Decoration = Cache.TerrainDeco
-            end)
-            Cache.TerrainDeco = nil
-        end
     end
 
-    -- Custom FOV
-    local cam = Workspace.CurrentCamera
-    if cam then
-        if State.custom_fov then
-            if Cache.CameraFOV == nil then
-                Cache.CameraFOV = cam.FieldOfView
-            end
-            local mod = ModuleById.custom_fov
-            safeSet(cam, "FieldOfView", mod.options[mod.optIndex] or 90)
-        elseif Cache.CameraFOV ~= nil then
-            safeSet(cam, "FieldOfView", Cache.CameraFOV)
-            Cache.CameraFOV = nil
-        end
-    end
-
-    -- Lighting descendants (small count, instant)
     for _, obj in ipairs(Lighting:GetDescendants()) do
-        pcall(reconcileLightingObj, obj)
+        pcall(reconcileLighting, obj)
     end
 end
 
-local refreshStatsUI -- forward declaration
-
-local function scheduleWorldScan()
+local scanEpoch, refreshStats = 0, nil
+local function scheduleScan()
     scanEpoch += 1
     local myEpoch = scanEpoch
-
     task.spawn(function()
         applyGlobals()
-        local descendants = Workspace:GetDescendants()
-        local sliceStart = os.clock()
-
-        for i = 1, #descendants do
-            if not Alive or scanEpoch ~= myEpoch then
-                return
-            end
-            local obj = descendants[i]
-            if obj and obj.Parent then
-                pcall(reconcileObject, obj)
-            end
-            -- 4ms time budget keeps UI & gameplay smooth even on huge maps
-            if os.clock() - sliceStart >= 0.004 then
+        local list = Workspace:GetDescendants()
+        local t = os.clock()
+        for i = 1, #list do
+            if not Alive or scanEpoch ~= myEpoch then return end
+            pcall(reconcileObject, list[i])
+            if os.clock() - t >= 0.004 then
                 task.wait()
-                sliceStart = os.clock()
+                t = os.clock()
             end
         end
-
-        if Alive and scanEpoch == myEpoch and refreshStatsUI then
-            refreshStatsUI()
-        end
+        if Alive and scanEpoch == myEpoch and refreshStats then refreshStats() end
     end)
 end
 
--- Watch newly spawned objects only when Auto-Optimize is enabled
 track(Workspace.DescendantAdded:Connect(function(obj)
-    if not Alive or not State.auto_optimize then return end
-    pcall(reconcileObject, obj)
+    if Alive and State.auto_optimize then pcall(reconcileObject, obj) end
 end))
-
 track(Lighting.DescendantAdded:Connect(function(obj)
-    if not Alive or not State.auto_optimize then return end
-    pcall(reconcileLightingObj, obj)
+    if Alive and State.auto_optimize then pcall(reconcileLighting, obj) end
 end))
 
 -- =========================================================================
 -- UI HELPERS
 -- =========================================================================
-local function make(className, props, parent)
-    local inst = Instance.new(className)
-    for k, v in pairs(props) do
-        inst[k] = v
-    end
-    if parent then
-        inst.Parent = parent
-    end
+local function make(cls, props, parent)
+    local inst = Instance.new(cls)
+    for k, v in pairs(props) do inst[k] = v end
+    if parent then inst.Parent = parent end
     return inst
 end
-
-local function addCorner(parent, radius)
-    return make("UICorner", { CornerRadius = UDim.new(0, radius or 6) }, parent)
-end
-
-local function addStroke(parent, color, thickness, transparency)
+local function corner(p, r) return make("UICorner", { CornerRadius = UDim.new(0, r or 6) }, p) end
+local function stroke(p, c, tr)
     return make("UIStroke", {
-        Color = color or THEME.Border,
-        Thickness = thickness or 1,
-        Transparency = transparency or 0,
+        Color = c or THEME.Border, Thickness = 1, Transparency = tr or 0,
         ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-    }, parent)
+    }, p)
 end
-
-local function tween(inst, props, dur)
-    TweenService:Create(
-        inst,
-        TweenInfo.new(dur or 0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-        props
-    ):Play()
+local function tw(inst, props)
+    TweenService:Create(inst, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
 end
 
 -- =========================================================================
--- BUILD MEXX OPTIMIZE GUI
+-- GUI (Mexx Optimize — gọn, không tab/search/favorite thừa)
 -- =========================================================================
 local ScreenGui = make("ScreenGui", {
     Name = GUI_NAME,
     ResetOnSpawn = false,
     IgnoreGuiInset = true,
+    DisplayOrder = 100, -- tránh chữ XP / UI game đè lên menu
     ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 }, PlayerGui)
-
 local ShutdownEvent = make("BindableEvent", { Name = "MexxShutdown" }, ScreenGui)
 
--- Responsive main container
 local Main = make("Frame", {
-    Name = "Main",
     AnchorPoint = Vector2.new(0.5, 0.5),
     Position = UDim2.new(0.5, 0, 0.5, 0),
-    Size = UDim2.new(0, 880, 0, 510),
+    Size = UDim2.new(0, 720, 0, 468),
     BackgroundColor3 = THEME.BgMain,
     BackgroundTransparency = 0.03,
     ClipsDescendants = true,
 }, ScreenGui)
-addCorner(Main, 10)
-addStroke(Main, THEME.Border, 1, 0)
+corner(Main, 10)
+stroke(Main, THEME.Border)
 
--- Auto-scale on smaller screens / mobile
 local UIScaleObj = make("UIScale", { Scale = 1 }, Main)
 local function updateScale()
     local cam = Workspace.CurrentCamera
     if not cam then return end
     local vp = cam.ViewportSize
-    local s = math.min(vp.X / 930, vp.Y / 560, 1)
-    UIScaleObj.Scale = math.max(s, 0.55)
+    UIScaleObj.Scale = math.max(math.min(vp.X / 760, vp.Y / 510, 1), 0.55)
 end
 updateScale()
 if Workspace.CurrentCamera then
     track(Workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale))
 end
 
--- Smooth Dragging (works properly even if mouse leaves header)
-local dragging = false
-local dragInput, dragStart, startPos
-
+-- Kéo thả cửa sổ an toàn
+local dragging, dragInput, dragStart, startPos = false
 local function enableDrag(handle)
-    track(handle.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = Main.Position
-            dragInput = input
+    track(handle.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging, dragStart, startPos, dragInput = true, i.Position, Main.Position, i
         end
     end))
-
-    track(UserInputService.InputChanged:Connect(function(input)
+    track(UserInputService.InputChanged:Connect(function(i)
         if not dragging then return end
-        if input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch then
-            local delta = input.Position - dragStart
-            local scale = UIScaleObj.Scale
-            Main.Position = UDim2.new(
-                startPos.X.Scale, startPos.X.Offset + delta.X / math.max(scale, 0.01),
-                startPos.Y.Scale, startPos.Y.Offset + delta.Y / math.max(scale, 0.01)
-            )
+        if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
+            local d = (i.Position - dragStart) / math.max(UIScaleObj.Scale, 0.01)
+            Main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
         end
     end))
-
-    track(UserInputService.InputEnded:Connect(function(input)
-        if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
+    track(UserInputService.InputEnded:Connect(function(i)
+        if i == dragInput or i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
             dragging = false
         end
     end))
 end
 
--- =========================================================================
--- LEFT SIDEBAR (Logo + Categories)
--- =========================================================================
-local LeftBar = make("Frame", {
-    Name = "LeftSidebar",
-    Size = UDim2.new(0, 152, 1, 0),
-    BackgroundColor3 = THEME.BgSidebar,
-    BorderSizePixel = 0,
-}, Main)
-enableDrag(LeftBar)
-
-make("Frame", {
-    Name = "LeftDivider",
-    Position = UDim2.new(1, -1, 0, 0),
-    Size = UDim2.new(0, 1, 1, 0),
-    BackgroundColor3 = THEME.Border,
-    BorderSizePixel = 0,
-}, LeftBar)
-
--- Bold Logo Badge (like LC badge in reference)
-local LogoBadge = make("Frame", {
-    Position = UDim2.new(0, 16, 0, 16),
-    Size = UDim2.new(0, 38, 0, 38),
-    BackgroundColor3 = THEME.Accent,
-    BorderSizePixel = 0,
-}, LeftBar)
-addCorner(LogoBadge, 6)
-
-make("TextLabel", {
-    Size = UDim2.new(1, 0, 1, 0),
-    BackgroundTransparency = 1,
-    Text = "MX",
-    Font = Enum.Font.GothamBlack,
-    TextSize = 18,
-    TextColor3 = Color3.new(1, 1, 1),
-}, LogoBadge)
-
-make("TextLabel", {
-    Position = UDim2.new(0, 62, 0, 18),
-    Size = UDim2.new(0, 82, 0, 18),
-    BackgroundTransparency = 1,
-    Text = "MEXX",
-    Font = Enum.Font.GothamBlack,
-    TextSize = 14,
-    TextColor3 = THEME.TextPrimary,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, LeftBar)
-
-make("TextLabel", {
-    Position = UDim2.new(0, 62, 0, 35),
-    Size = UDim2.new(0, 82, 0, 14),
-    BackgroundTransparency = 1,
-    Text = "OPT v2.1.0",
-    Font = Enum.Font.GothamMedium,
-    TextSize = 10,
-    TextColor3 = THEME.TextDim,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, LeftBar)
-
-make("TextLabel", {
-    Position = UDim2.new(0, 16, 0, 74),
-    Size = UDim2.new(1, -32, 0, 16),
-    BackgroundTransparency = 1,
-    Text = "CATEGORIES",
-    Font = Enum.Font.GothamBold,
-    TextSize = 10,
-    TextColor3 = THEME.TextDim,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, LeftBar)
-
-local CatList = make("Frame", {
-    Position = UDim2.new(0, 10, 0, 96),
-    Size = UDim2.new(1, -20, 1, -110),
-    BackgroundTransparency = 1,
-}, LeftBar)
-make("UIListLayout", {
-    SortOrder = Enum.SortOrder.LayoutOrder,
-    Padding = UDim.new(0, 4),
-}, CatList)
-
--- =========================================================================
--- RIGHT SIDEBAR (Quick Actions + Favorites + Stats + FPS Pill)
--- =========================================================================
-local RightBar = make("Frame", {
-    Name = "RightSidebar",
-    AnchorPoint = Vector2.new(1, 0),
-    Position = UDim2.new(1, 0, 0, 0),
-    Size = UDim2.new(0, 178, 1, 0),
-    BackgroundColor3 = THEME.BgSidebar,
-    BorderSizePixel = 0,
-}, Main)
-
-make("Frame", {
-    Name = "RightDivider",
-    Position = UDim2.new(0, 0, 0, 0),
-    Size = UDim2.new(0, 1, 1, 0),
-    BackgroundColor3 = THEME.Border,
-    BorderSizePixel = 0,
-}, RightBar)
-
-local RightPad = make("Frame", {
-    Position = UDim2.new(0, 12, 0, 16),
-    Size = UDim2.new(1, -24, 1, -30),
-    BackgroundTransparency = 1,
-}, RightBar)
-
-make("TextLabel", {
-    Size = UDim2.new(1, 0, 0, 16),
-    BackgroundTransparency = 1,
-    Text = "QUICK ACTIONS",
-    Font = Enum.Font.GothamBold,
-    TextSize = 10,
-    TextColor3 = THEME.TextDim,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, RightPad)
-
-local ActionHolder = make("Frame", {
-    Position = UDim2.new(0, 0, 0, 22),
-    Size = UDim2.new(1, 0, 0, 126),
-    BackgroundTransparency = 1,
-}, RightPad)
-make("UIListLayout", {
-    SortOrder = Enum.SortOrder.LayoutOrder,
-    Padding = UDim.new(0, 6),
-}, ActionHolder)
-
-local function makeActionBtn(label, order, callback, accentTint)
-    local btn = make("TextButton", {
-        Size = UDim2.new(1, 0, 0, 26),
-        BackgroundColor3 = accentTint and THEME.AccentSoft or THEME.BgCard,
-        Text = "  " .. label,
-        Font = Enum.Font.GothamBold,
-        TextSize = 10,
-        TextColor3 = accentTint and THEME.TextPrimary or THEME.TextMuted,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        AutoButtonColor = false,
-        LayoutOrder = order,
-    }, ActionHolder)
-    addCorner(btn, 5)
-    local st = addStroke(btn, accentTint and THEME.BorderActive or THEME.Border, 1)
-
-    track(btn.MouseEnter:Connect(function()
-        tween(btn, { BackgroundColor3 = accentTint and Color3.fromRGB(24, 58, 102) or THEME.BgCardHover, TextColor3 = THEME.TextPrimary }, 0.12)
-        tween(st, { Color = THEME.BorderActive }, 0.12)
-    end))
-    track(btn.MouseLeave:Connect(function()
-        tween(btn, { BackgroundColor3 = accentTint and THEME.AccentSoft or THEME.BgCard, TextColor3 = accentTint and THEME.TextPrimary or THEME.TextMuted }, 0.12)
-        tween(st, { Color = accentTint and THEME.BorderActive or THEME.Border }, 0.12)
-    end))
-    track(btn.MouseButton1Click:Connect(callback))
-    return btn
-end
-
--- Favorites Header & List
-make("TextLabel", {
-    Position = UDim2.new(0, 0, 0, 158),
-    Size = UDim2.new(0.75, 0, 0, 16),
-    BackgroundTransparency = 1,
-    Text = "FAVORITES",
-    Font = Enum.Font.GothamBold,
-    TextSize = 10,
-    TextColor3 = THEME.TextDim,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, RightPad)
-
-local FavHeaderCount = make("TextLabel", {
-    Position = UDim2.new(0.75, 0, 0, 158),
-    Size = UDim2.new(0.25, 0, 0, 16),
-    BackgroundTransparency = 1,
-    Text = "0",
-    Font = Enum.Font.GothamBold,
-    TextSize = 10,
-    TextColor3 = THEME.Accent,
-    TextXAlignment = Enum.TextXAlignment.Right,
-}, RightPad)
-
-local FavListFrame = make("ScrollingFrame", {
-    Position = UDim2.new(0, 0, 0, 178),
-    Size = UDim2.new(1, 0, 0, 118),
-    BackgroundTransparency = 1,
-    BorderSizePixel = 0,
-    ScrollBarThickness = 2,
-    ScrollBarImageColor3 = THEME.Border,
-    AutomaticCanvasSize = Enum.AutomaticSize.Y,
-    CanvasSize = UDim2.new(0, 0, 0, 0),
-}, RightPad)
-make("UIListLayout", {
-    SortOrder = Enum.SortOrder.LayoutOrder,
-    Padding = UDim.new(0, 4),
-}, FavListFrame)
-
--- Stats Section at Bottom
-local StatsBox = make("Frame", {
-    AnchorPoint = Vector2.new(0, 1),
-    Position = UDim2.new(0, 0, 1, -36),
-    Size = UDim2.new(1, 0, 0, 114),
-    BackgroundTransparency = 1,
-}, RightPad)
-
-make("TextLabel", {
-    Size = UDim2.new(1, 0, 0, 16),
-    BackgroundTransparency = 1,
-    Text = "OPTIMIZER STATS",
-    Font = Enum.Font.GothamBold,
-    TextSize = 10,
-    TextColor3 = THEME.TextDim,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, StatsBox)
-
-local function makeStatRow(label, yOffset)
-    local row = make("Frame", {
-        Position = UDim2.new(0, 0, 0, yOffset),
-        Size = UDim2.new(1, 0, 0, 20),
-        BackgroundColor3 = THEME.BgCard,
-    }, StatsBox)
-    addCorner(row, 4)
-    addStroke(row, THEME.Border, 1, 0.35)
-
-    make("TextLabel", {
-        Position = UDim2.new(0, 8, 0, 0),
-        Size = UDim2.new(0.65, 0, 1, 0),
-        BackgroundTransparency = 1,
-        Text = label,
-        Font = Enum.Font.GothamBold,
-        TextSize = 9,
-        TextColor3 = THEME.TextMuted,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, row)
-
-    return make("TextLabel", {
-        Position = UDim2.new(0.6, 0, 0, 0),
-        Size = UDim2.new(0.4, -8, 1, 0),
-        BackgroundTransparency = 1,
-        Text = "0",
-        Font = Enum.Font.GothamBold,
-        TextSize = 10,
-        TextColor3 = THEME.Accent,
-        TextXAlignment = Enum.TextXAlignment.Right,
-    }, row)
-end
-
-local StatTotal   = makeStatRow("MODULES",   20)
-local StatEnabled = makeStatRow("ENABLED",   43)
-local StatFavs    = makeStatRow("FAVORITES", 66)
-local StatCached  = makeStatRow("CACHED",    89)
-
--- Bottom Live Status / FPS Pill
-local FpsPill = make("Frame", {
-    AnchorPoint = Vector2.new(0, 1),
-    Position = UDim2.new(0, 0, 1, 0),
-    Size = UDim2.new(1, 0, 0, 26),
-    BackgroundColor3 = THEME.BgCard,
-}, RightPad)
-addCorner(FpsPill, 13)
-addStroke(FpsPill, THEME.BorderActive, 1, 0.35)
-
-local FpsDot = make("Frame", {
-    AnchorPoint = Vector2.new(0, 0.5),
-    Position = UDim2.new(0, 11, 0.5, 0),
-    Size = UDim2.new(0, 6, 0, 6),
-    BackgroundColor3 = THEME.Good,
-    BorderSizePixel = 0,
-}, FpsPill)
-addCorner(FpsDot, 3)
-
-local FpsLabel = make("TextLabel", {
-    Position = UDim2.new(0, 24, 0, 0),
-    Size = UDim2.new(1, -32, 1, 0),
-    BackgroundTransparency = 1,
-    Text = "-- FPS  •  MEXX",
-    Font = Enum.Font.GothamBold,
-    TextSize = 10,
-    TextColor3 = THEME.TextPrimary,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, FpsPill)
-
--- =========================================================================
--- CENTER AREA (Header + Search + Watermark + 2-Column Module Grid)
--- =========================================================================
-local Center = make("Frame", {
-    Name = "Center",
-    Position = UDim2.new(0, 152, 0, 0),
-    Size = UDim2.new(1, -330, 1, 0),
-    BackgroundTransparency = 1,
-    ClipsDescendants = true,
-}, Main)
-
--- Draggable Top Header
-local Header = make("Frame", {
-    Name = "Header",
-    Size = UDim2.new(1, 0, 0, 68),
-    BackgroundTransparency = 1,
-}, Center)
+-- Header
+local Header = make("Frame", { Size = UDim2.new(1, -172, 0, 60), BackgroundTransparency = 1 }, Main)
 enableDrag(Header)
 
-local HeaderTitle = make("TextLabel", {
-    Position = UDim2.new(0, 20, 0, 14),
-    Size = UDim2.new(0.45, 0, 0, 24),
-    BackgroundTransparency = 1,
-    Text = "ALL MODULES",
-    Font = Enum.Font.GothamBlack,
-    TextSize = 18,
-    TextColor3 = THEME.TextPrimary,
-    TextXAlignment = Enum.TextXAlignment.Left,
+local Badge = make("Frame", {
+    Position = UDim2.new(0, 16, 0, 13), Size = UDim2.new(0, 34, 0, 34),
+    BackgroundColor3 = THEME.Accent, BorderSizePixel = 0,
 }, Header)
-
-local HeaderSub = make("TextLabel", {
-    Position = UDim2.new(0, 20, 0, 38),
-    Size = UDim2.new(0.5, 0, 0, 14),
-    BackgroundTransparency = 1,
-    Text = "MODULES & FPS SETTINGS",
-    Font = Enum.Font.GothamMedium,
-    TextSize = 10,
-    TextColor3 = THEME.TextDim,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, Header)
-
--- Search Box Pill
-local SearchFrame = make("Frame", {
-    AnchorPoint = Vector2.new(1, 0.5),
-    Position = UDim2.new(1, -20, 0, 34),
-    Size = UDim2.new(0, 218, 0, 32),
-    BackgroundColor3 = THEME.BgInput,
-}, Header)
-addCorner(SearchFrame, 16)
-local SearchStroke = addStroke(SearchFrame, THEME.Border, 1)
-
-local SearchBox = make("TextBox", {
-    Position = UDim2.new(0, 14, 0, 0),
-    Size = UDim2.new(1, -28, 1, 0),
-    BackgroundTransparency = 1,
-    Text = "",
-    PlaceholderText = "SEARCH MODULES or SETTINGS...",
-    PlaceholderColor3 = THEME.TextDim,
-    Font = Enum.Font.GothamMedium,
-    TextSize = 10,
-    TextColor3 = THEME.TextPrimary,
-    TextXAlignment = Enum.TextXAlignment.Left,
-    ClearTextOnFocus = false,
-}, SearchFrame)
-
-track(SearchBox.Focused:Connect(function()
-    tween(SearchStroke, { Color = THEME.BorderActive }, 0.14)
-end))
-track(SearchBox.FocusLost:Connect(function()
-    tween(SearchStroke, { Color = THEME.Border }, 0.14)
-end))
-
--- Count Row
-local CountLabel = make("TextLabel", {
-    Position = UDim2.new(0, 20, 0, 68),
-    Size = UDim2.new(1, -40, 0, 18),
-    BackgroundTransparency = 1,
-    Text = "0 MODULES    0 ENABLED",
-    Font = Enum.Font.GothamBold,
-    TextSize = 10,
-    TextColor3 = THEME.TextDim,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, Center)
-
--- Faint Watermark behind grid (like reference screenshot)
+corner(Badge, 6)
 make("TextLabel", {
-    AnchorPoint = Vector2.new(0.5, 0.5),
-    Position = UDim2.new(0.5, 0, 0.58, 0),
-    Size = UDim2.new(0.92, 0, 0, 150),
-    BackgroundTransparency = 1,
-    Text = "MEXX\nOPTIMIZE",
-    Font = Enum.Font.GothamBlack,
-    TextSize = 62,
-    LineHeight = 0.88,
-    TextColor3 = THEME.Accent,
-    TextTransparency = 0.93,
-    ZIndex = 1,
-}, Center)
+    Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
+    Text = "MX", Font = Enum.Font.GothamBlack, TextSize = 16, TextColor3 = Color3.new(1, 1, 1),
+}, Badge)
+make("TextLabel", {
+    Position = UDim2.new(0, 60, 0, 14), Size = UDim2.new(0, 260, 0, 18), BackgroundTransparency = 1,
+    Text = "MEXX OPTIMIZE", Font = Enum.Font.GothamBlack, TextSize = 15,
+    TextColor3 = THEME.TextPrimary, TextXAlignment = Enum.TextXAlignment.Left,
+}, Header)
+local CountLabel = make("TextLabel", {
+    Position = UDim2.new(0, 60, 0, 33), Size = UDim2.new(0, 260, 0, 14), BackgroundTransparency = 1,
+    Text = "12 MODULES  •  RIGHT SHIFT ĐỂ ẨN/HIỆN", Font = Enum.Font.GothamBold, TextSize = 9,
+    TextColor3 = THEME.TextDim, TextXAlignment = Enum.TextXAlignment.Left,
+}, Header)
 
--- 2-Column Scrollable Grid
-local GridScroll = make("ScrollingFrame", {
-    Position = UDim2.new(0, 18, 0, 92),
-    Size = UDim2.new(1, -30, 1, -104),
-    BackgroundTransparency = 1,
-    BorderSizePixel = 0,
-    ScrollBarThickness = 3,
-    ScrollBarImageColor3 = THEME.Border,
-    AutomaticCanvasSize = Enum.AutomaticSize.Y,
-    CanvasSize = UDim2.new(0, 0, 0, 0),
-    ZIndex = 2,
-}, Center)
-
-make("UIPadding", {
-    PaddingTop = UDim.new(0, 2),
-    PaddingBottom = UDim.new(0, 12),
-    PaddingRight = UDim.new(0, 8),
-}, GridScroll)
-
+-- Lưới 2 cột (hiển thị hết 12 nút, khỏi cần search/tab)
+local Grid = make("ScrollingFrame", {
+    Position = UDim2.new(0, 16, 0, 64),
+    Size = UDim2.new(1, -200, 1, -78),
+    BackgroundTransparency = 1, BorderSizePixel = 0,
+    ScrollBarThickness = 2, ScrollBarImageColor3 = THEME.Border,
+    AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(0, 0, 0, 0),
+}, Main)
+make("UIPadding", { PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 8), PaddingRight = UDim.new(0, 4) }, Grid)
 make("UIGridLayout", {
-    -- -6 offset avoids floating-point wrap bug on 2-column grids
-    CellSize = UDim2.new(0.5, -6, 0, 72),
-    CellPadding = UDim2.new(0, 10, 0, 10),
+    CellSize = UDim2.new(0.5, -5, 0, 60),
+    CellPadding = UDim2.new(0, 10, 0, 8),
     SortOrder = Enum.SortOrder.LayoutOrder,
-}, GridScroll)
+}, Grid)
 
--- =========================================================================
--- BUILD CATEGORY BUTTONS, CARDS & REFRESH LOGIC
--- =========================================================================
-local activeCategory = "ALL"
-local catButtons = {}
-local cardRefs = {}
+-- Right Sidebar (Actions + Stats + Live FPS)
+local Right = make("Frame", {
+    AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0),
+    Size = UDim2.new(0, 172, 1, 0), BackgroundColor3 = THEME.BgSidebar, BorderSizePixel = 0,
+}, Main)
+make("Frame", { Size = UDim2.new(0, 1, 1, 0), BackgroundColor3 = THEME.Border, BorderSizePixel = 0 }, Right)
 
-local function updateSwitchVisual(ref, isOn, instant)
-    local knobTarget = isOn and UDim2.new(1, -16, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
-    local bgTarget = isOn and THEME.Accent or THEME.ToggleOff
-    local strokeTarget = isOn and THEME.BorderActive or THEME.Border
-    local cardBgTarget = isOn and THEME.BgCardActive or THEME.BgCard
+local RPad = make("Frame", {
+    Position = UDim2.new(0, 12, 0, 16), Size = UDim2.new(1, -24, 1, -30), BackgroundTransparency = 1,
+}, Right)
+make("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1,
+    Text = "QUICK ACTIONS", Font = Enum.Font.GothamBold, TextSize = 10,
+    TextColor3 = THEME.TextDim, TextXAlignment = Enum.TextXAlignment.Left,
+}, RPad)
 
-    if instant then
-        ref.Knob.Position = knobTarget
-        ref.Switch.BackgroundColor3 = bgTarget
-        ref.Stroke.Color = strokeTarget
-        ref.Card.BackgroundColor3 = cardBgTarget
-    else
-        tween(ref.Knob, { Position = knobTarget }, 0.15)
-        tween(ref.Switch, { BackgroundColor3 = bgTarget }, 0.15)
-        tween(ref.Stroke, { Color = strokeTarget }, 0.15)
-        tween(ref.Card, { BackgroundColor3 = cardBgTarget }, 0.15)
-    end
-end
+local Actions = make("Frame", {
+    Position = UDim2.new(0, 0, 0, 24), Size = UDim2.new(1, 0, 0, 100), BackgroundTransparency = 1,
+}, RPad)
+make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 7) }, Actions)
 
-local function updateStarVisual(ref, isFav)
-    ref.Star.Text = isFav and "★" or "☆"
-    ref.Star.TextColor3 = isFav and THEME.StarOn or THEME.TextDim
-end
-
-local function setModuleEnabled(modId, enabled, skipScan)
-    if State[modId] == enabled then return end
-    State[modId] = enabled
-    local ref = cardRefs[modId]
-    if ref then
-        updateSwitchVisual(ref, enabled, false)
-    end
-    if not skipScan then
-        scheduleWorldScan()
-    end
-    refreshStatsUI()
-end
-
-local function applyFilter()
-    local raw = SearchBox.Text or ""
-    local query = string.lower((raw:gsub("^%s*(.-)%s*$", "%1")))
-    local shown = 0
-    local shownEnabled = 0
-
-    for _, m in ipairs(MODULES) do
-        local ref = cardRefs[m.id]
-        local matchCat = (activeCategory == "ALL")
-            or (activeCategory == "FAVORITES" and Favorites[m.id])
-            or (m.cat == activeCategory)
-
-        local matchSearch = true
-        if query ~= "" then
-            local haystack = string.lower(m.name .. " " .. m.desc .. " " .. m.cat)
-            -- Plain substring match (prevents Lua pattern errors on symbols)
-            matchSearch = string.find(haystack, query, 1, true) ~= nil
-        end
-
-        local visible = matchCat and matchSearch
-        ref.Card.Visible = visible
-        if visible then
-            shown += 1
-            if State[m.id] then
-                shownEnabled += 1
-            end
-        end
-    end
-
-    HeaderTitle.Text = activeCategory == "ALL" and "ALL MODULES" or activeCategory
-    CountLabel.Text = string.format("%d MODULES    %d ENABLED", shown, shownEnabled)
-end
-
-local function rebuildFavoritesList()
-    for _, ch in ipairs(FavListFrame:GetChildren()) do
-        if ch:IsA("TextButton") then
-            ch:Destroy()
-        end
-    end
-
-    local order = 0
-    for _, m in ipairs(MODULES) do
-        if Favorites[m.id] then
-            order += 1
-            local btn = make("TextButton", {
-                Size = UDim2.new(1, -4, 0, 22),
-                BackgroundColor3 = State[m.id] and THEME.AccentSoft or THEME.BgCard,
-                Text = "  " .. m.name,
-                Font = Enum.Font.GothamBold,
-                TextSize = 9,
-                TextColor3 = State[m.id] and THEME.TextPrimary or THEME.TextMuted,
-                TextXAlignment = Enum.TextXAlignment.Left,
-                TextTruncate = Enum.TextTruncate.AtEnd,
-                AutoButtonColor = false,
-                LayoutOrder = order,
-            }, FavListFrame)
-            addCorner(btn, 4)
-            addStroke(btn, State[m.id] and THEME.BorderActive or THEME.Border, 1, 0.4)
-
-            track(btn.MouseButton1Click:Connect(function()
-                setModuleEnabled(m.id, not State[m.id])
-            end))
-        end
-    end
-
-    FavHeaderCount.Text = tostring(order)
-end
-
-refreshStatsUI = function()
-    local total = #MODULES
-    local enabled = 0
-    local favs = 0
-    for _, m in ipairs(MODULES) do
-        if State[m.id] then enabled += 1 end
-        if Favorites[m.id] then favs += 1 end
-    end
-    StatTotal.Text = tostring(total)
-    StatEnabled.Text = tostring(enabled)
-    StatFavs.Text = tostring(favs)
-    StatCached.Text = tostring(countWeakCache())
-    applyFilter()
-    rebuildFavoritesList()
-end
-
--- Build Category Buttons
-for i, cat in ipairs(CATEGORIES) do
-    local btn = make("TextButton", {
-        Size = UDim2.new(1, 0, 0, 30),
-        BackgroundColor3 = THEME.BgSidebar,
-        Text = "   " .. cat.label,
-        Font = Enum.Font.GothamBold,
-        TextSize = 11,
-        TextColor3 = THEME.TextMuted,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        AutoButtonColor = false,
-        LayoutOrder = i,
-    }, CatList)
-    addCorner(btn, 6)
-    local st = addStroke(btn, THEME.Border, 1, 1)
-
-    catButtons[cat.id] = { Button = btn, Stroke = st }
-
-    track(btn.MouseButton1Click:Connect(function()
-        activeCategory = cat.id
-        for id, ref in pairs(catButtons) do
-            local sel = (id == activeCategory)
-            tween(ref.Button, {
-                BackgroundColor3 = sel and THEME.AccentSoft or THEME.BgSidebar,
-                TextColor3 = sel and THEME.TextPrimary or THEME.TextMuted,
-            }, 0.14)
-            tween(ref.Stroke, {
-                Color = sel and THEME.BorderActive or THEME.Border,
-                Transparency = sel and 0.15 or 1,
-            }, 0.14)
-        end
-        applyFilter()
+local function makeBtn(text, order, cb, accent)
+    local b = make("TextButton", {
+        Size = UDim2.new(1, 0, 0, 28),
+        BackgroundColor3 = accent and THEME.AccentSoft or THEME.BgCard,
+        Text = "  " .. text, Font = Enum.Font.GothamBold, TextSize = 10,
+        TextColor3 = accent and THEME.TextPrimary or THEME.TextMuted,
+        TextXAlignment = Enum.TextXAlignment.Left, AutoButtonColor = false, LayoutOrder = order,
+    }, Actions)
+    corner(b, 5)
+    local st = stroke(b, accent and THEME.BorderActive or THEME.Border)
+    track(b.MouseEnter:Connect(function()
+        tw(b, { BackgroundColor3 = accent and Color3.fromRGB(24, 58, 102) or THEME.BgCardHover, TextColor3 = THEME.TextPrimary })
+        tw(st, { Color = THEME.BorderActive })
     end))
+    track(b.MouseLeave:Connect(function()
+        tw(b, { BackgroundColor3 = accent and THEME.AccentSoft or THEME.BgCard, TextColor3 = accent and THEME.TextPrimary or THEME.TextMuted })
+        tw(st, { Color = accent and THEME.BorderActive or THEME.Border })
+    end))
+    track(b.MouseButton1Click:Connect(cb))
 end
 
--- Highlight default category ("ALL")
-catButtons.ALL.Button.BackgroundColor3 = THEME.AccentSoft
-catButtons.ALL.Button.TextColor3 = THEME.TextPrimary
-catButtons.ALL.Stroke.Color = THEME.BorderActive
-catButtons.ALL.Stroke.Transparency = 0.15
+local function makeStat(label, y)
+    local row = make("Frame", {
+        AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, y),
+        Size = UDim2.new(1, 0, 0, 22), BackgroundColor3 = THEME.BgCard,
+    }, RPad)
+    corner(row, 4)
+    stroke(row, THEME.Border, 0.35)
+    make("TextLabel", {
+        Position = UDim2.new(0, 8, 0, 0), Size = UDim2.new(0.6, 0, 1, 0), BackgroundTransparency = 1,
+        Text = label, Font = Enum.Font.GothamBold, TextSize = 9,
+        TextColor3 = THEME.TextMuted, TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    return make("TextLabel", {
+        Position = UDim2.new(0.55, 0, 0, 0), Size = UDim2.new(0.45, -8, 1, 0), BackgroundTransparency = 1,
+        Text = "0", Font = Enum.Font.GothamBold, TextSize = 10,
+        TextColor3 = THEME.Accent, TextXAlignment = Enum.TextXAlignment.Right,
+    }, row)
+end
 
--- Build Module Cards
-for i, mod in ipairs(MODULES) do
-    local card = make("Frame", {
-        Name = "Card_" .. mod.id,
-        BackgroundColor3 = THEME.BgCard,
-        LayoutOrder = i,
-    }, GridScroll)
-    addCorner(card, 7)
-    local stroke = addStroke(card, THEME.Border, 1)
+local StatEnabled = makeStat("ENABLED", -64)
+local StatCached  = makeStat("CACHED",  -38)
 
-    -- Tiny indicator dot + title
+local FpsPill = make("Frame", {
+    AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0),
+    Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = THEME.BgCard,
+}, RPad)
+corner(FpsPill, 14)
+stroke(FpsPill, THEME.BorderActive, 0.35)
+local FpsDot = make("Frame", {
+    AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 11, 0.5, 0),
+    Size = UDim2.new(0, 6, 0, 6), BackgroundColor3 = THEME.Good, BorderSizePixel = 0,
+}, FpsPill)
+corner(FpsDot, 3)
+local FpsLabel = make("TextLabel", {
+    Position = UDim2.new(0, 24, 0, 0), Size = UDim2.new(1, -30, 1, 0), BackgroundTransparency = 1,
+    Text = "-- FPS", Font = Enum.Font.GothamBold, TextSize = 10,
+    TextColor3 = THEME.TextPrimary, TextXAlignment = Enum.TextXAlignment.Left,
+}, FpsPill)
+
+-- Cards
+local cardRefs = {}
+local function updateCard(id, on, instant)
+    local r = cardRefs[id]
+    if not r then return end
+    local kPos = on and UDim2.new(1, -16, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
+    local sCol = on and THEME.Accent or THEME.ToggleOff
+    local bCol = on and THEME.BorderActive or THEME.Border
+    local cCol = on and THEME.BgCardActive or THEME.BgCard
+    if instant then
+        r.Knob.Position, r.Switch.BackgroundColor3, r.Stroke.Color, r.Card.BackgroundColor3 = kPos, sCol, bCol, cCol
+    else
+        tw(r.Knob, { Position = kPos })
+        tw(r.Switch, { BackgroundColor3 = sCol })
+        tw(r.Stroke, { Color = bCol })
+        tw(r.Card, { BackgroundColor3 = cCol })
+    end
+end
+
+refreshStats = function()
+    local en, cached = 0, 0
+    for _, m in ipairs(MODULES) do if State[m.id] then en += 1 end end
+    for _, tbl in pairs(Cache) do
+        if type(tbl) == "table" then
+            for _ in pairs(tbl) do cached += 1 end
+        end
+    end
+    StatEnabled.Text = en .. "/" .. #MODULES
+    StatCached.Text = tostring(cached)
+    CountLabel.Text = string.format("%d/%d ĐANG BẬT  •  RIGHT SHIFT ĐỂ ẨN/HIỆN", en, #MODULES)
+end
+
+for i, m in ipairs(MODULES) do
+    local card = make("Frame", { BackgroundColor3 = THEME.BgCard, LayoutOrder = i }, Grid)
+    corner(card, 7)
+    local st = stroke(card, THEME.Border)
+
     make("Frame", {
-        Position = UDim2.new(0, 12, 0, 17),
-        Size = UDim2.new(0, 5, 0, 5),
-        BackgroundColor3 = THEME.Accent,
-        BorderSizePixel = 0,
-    }, card).Name = "Dot"
-
-    local title = make("TextLabel", {
-        Position = UDim2.new(0, 23, 0, 10),
-        Size = UDim2.new(1, -110, 0, 19),
-        BackgroundTransparency = 1,
-        Text = mod.name,
-        Font = Enum.Font.GothamBold,
-        TextSize = 11,
-        TextColor3 = THEME.TextPrimary,
-        TextXAlignment = Enum.TextXAlignment.Left,
+        Position = UDim2.new(0, 12, 0, 16), Size = UDim2.new(0, 5, 0, 5),
+        BackgroundColor3 = THEME.Accent, BorderSizePixel = 0,
+    }, card)
+    make("TextLabel", {
+        Position = UDim2.new(0, 23, 0, 9), Size = UDim2.new(1, -76, 0, 18), BackgroundTransparency = 1,
+        Text = m.name, Font = Enum.Font.GothamBold, TextSize = 11,
+        TextColor3 = THEME.TextPrimary, TextXAlignment = Enum.TextXAlignment.Left,
         TextTruncate = Enum.TextTruncate.AtEnd,
     }, card)
-
     make("TextLabel", {
-        Position = UDim2.new(0, 12, 0, 38),
-        Size = UDim2.new(1, -24, 0, 24),
-        BackgroundTransparency = 1,
-        Text = mod.desc,
-        Font = Enum.Font.GothamMedium,
-        TextSize = 9,
-        TextColor3 = THEME.TextMuted,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Top,
-        TextWrapped = true,
+        Position = UDim2.new(0, 12, 0, 32), Size = UDim2.new(1, -24, 0, 22), BackgroundTransparency = 1,
+        Text = m.desc, Font = Enum.Font.GothamMedium, TextSize = 9,
+        TextColor3 = THEME.TextMuted, TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true,
     }, card)
 
-    -- Star Favorite Button
-    local star = make("TextButton", {
-        AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, mod.options and -86 or -54, 0, 10),
-        Size = UDim2.new(0, 20, 0, 20),
-        BackgroundTransparency = 1,
-        Text = Favorites[mod.id] and "★" or "☆",
-        Font = Enum.Font.GothamBold,
-        TextSize = 13,
-        TextColor3 = Favorites[mod.id] and THEME.StarOn or THEME.TextDim,
-        AutoButtonColor = false,
+    local sw = make("TextButton", {
+        AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 9),
+        Size = UDim2.new(0, 36, 0, 20), BackgroundColor3 = THEME.ToggleOff,
+        Text = "", AutoButtonColor = false,
     }, card)
-
-    -- Optional Value Cycle Pill (for FOV / Render Quality)
-    if mod.options then
-        local valBtn = make("TextButton", {
-            AnchorPoint = Vector2.new(1, 0),
-            Position = UDim2.new(1, -54, 0, 10),
-            Size = UDim2.new(0, 30, 0, 20),
-            BackgroundColor3 = THEME.BgInput,
-            Text = (mod.optPrefix or "") .. tostring(mod.options[mod.optIndex]),
-            Font = Enum.Font.GothamBold,
-            TextSize = 9,
-            TextColor3 = THEME.TextPrimary,
-            AutoButtonColor = false,
-        }, card)
-        addCorner(valBtn, 4)
-        addStroke(valBtn, THEME.Border, 1)
-
-        track(valBtn.MouseButton1Click:Connect(function()
-            mod.optIndex = (mod.optIndex % #mod.options) + 1
-            valBtn.Text = (mod.optPrefix or "") .. tostring(mod.options[mod.optIndex])
-            if State[mod.id] then
-                applyGlobals()
-            end
-        end))
-    end
-
-    -- Pill Toggle Switch
-    local switch = make("TextButton", {
-        AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, -12, 0, 10),
-        Size = UDim2.new(0, 36, 0, 20),
-        BackgroundColor3 = THEME.ToggleOff,
-        Text = "",
-        AutoButtonColor = false,
-    }, card)
-    addCorner(switch, 10)
-
+    corner(sw, 10)
     local knob = make("Frame", {
-        AnchorPoint = Vector2.new(0, 0.5),
-        Position = UDim2.new(0, 3, 0.5, 0),
-        Size = UDim2.new(0, 14, 0, 14),
-        BackgroundColor3 = Color3.new(1, 1, 1),
-        BorderSizePixel = 0,
-    }, switch)
-    addCorner(knob, 7)
+        AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 3, 0.5, 0),
+        Size = UDim2.new(0, 14, 0, 14), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+    }, sw)
+    corner(knob, 7)
 
-    local ref = {
-        Card = card,
-        Stroke = stroke,
-        Title = title,
-        Star = star,
-        Switch = switch,
-        Knob = knob,
-    }
-    cardRefs[mod.id] = ref
-    updateSwitchVisual(ref, State[mod.id], true)
-    updateStarVisual(ref, Favorites[mod.id])
+    cardRefs[m.id] = { Card = card, Stroke = st, Switch = sw, Knob = knob }
+    updateCard(m.id, State[m.id], true)
 
-    track(switch.MouseButton1Click:Connect(function()
-        setModuleEnabled(mod.id, not State[mod.id])
-    end))
-
-    track(star.MouseButton1Click:Connect(function()
-        Favorites[mod.id] = not Favorites[mod.id]
-        updateStarVisual(ref, Favorites[mod.id])
-        refreshStatsUI()
+    track(sw.MouseButton1Click:Connect(function()
+        State[m.id] = not State[m.id]
+        updateCard(m.id, State[m.id], false)
+        scheduleScan()
+        refreshStats()
     end))
 end
 
--- =========================================================================
--- QUICK ACTIONS
--- =========================================================================
-local function panicRestoreAll()
+local function panicRestore()
     for _, m in ipairs(MODULES) do
-        local keep = (m.id == "protect_char")
-        State[m.id] = keep
-        updateSwitchVisual(cardRefs[m.id], keep, false)
+        State[m.id] = false
+        updateCard(m.id, false, false)
     end
-    scheduleWorldScan()
-    refreshStatsUI()
+    scheduleScan()
+    refreshStats()
 end
 
-local function applyMaxFpsPreset()
+makeBtn("MAX FPS PRESET", 1, function()
     for _, m in ipairs(MODULES) do
-        if m.presetMax then
+        if m.max then
             State[m.id] = true
-            updateSwitchVisual(cardRefs[m.id], true, false)
+            updateCard(m.id, true, false)
         end
     end
-    scheduleWorldScan()
-    refreshStatsUI()
-end
+    scheduleScan()
+    refreshStats()
+end, true)
 
-makeActionBtn("PANIC / RESTORE (F8)", 1, panicRestoreAll, false)
-makeActionBtn("MAX FPS PRESET",       2, applyMaxFpsPreset, true)
-makeActionBtn("CLEAR SEARCH",         3, function()
-    SearchBox.Text = ""
-    applyFilter()
-end, false)
-makeActionBtn("HIDE MENU (RSHIFT)",   4, function()
-    Main.Visible = not Main.Visible
-end, false)
+makeBtn("PANIC / RESTORE (F8)", 2, panicRestore, false)
+makeBtn("ẨN MENU (RSHIFT)", 3, function() Main.Visible = false end, false)
 
--- Live search listener
-track(SearchBox:GetPropertyChangedSignal("Text"):Connect(applyFilter))
-
--- Hotkeys (ignores typing in TextBoxes / chat)
-track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
-    if gameProcessed or UserInputService:GetFocusedTextBox() then
-        return
-    end
+-- RightShift mở/tắt (chỉ bỏ qua khi đang gõ trong chat / TextBox)
+track(UserInputService.InputBegan:Connect(function(input)
+    if UserInputService:GetFocusedTextBox() then return end
     if input.KeyCode == Enum.KeyCode.RightShift then
         Main.Visible = not Main.Visible
     elseif input.KeyCode == Enum.KeyCode.F8 then
-        panicRestoreAll()
+        panicRestore()
     end
 end))
 
--- Live FPS & Lua Memory Updater
-local frames = 0
-local lastTime = os.clock()
+-- Live FPS
+local frames, last = 0, os.clock()
 track(RunService.RenderStepped:Connect(function()
     frames += 1
-    local now = os.clock()
-    local dt = now - lastTime
+    local dt = os.clock() - last
     if dt >= 0.5 then
-        local fps = math.floor((frames / dt) + 0.5)
-        frames = 0
-        lastTime = now
-
-        local memStr = ""
+        local fps = math.floor(frames / dt + 0.5)
+        frames, last = 0, os.clock()
         local ok, kb = pcall(collectgarbage, "count")
-        if ok and kb then
-            memStr = string.format("  •  %dMB", math.floor(kb / 1024 + 0.5))
-        end
-
-        FpsLabel.Text = tostring(fps) .. " FPS" .. memStr
+        FpsLabel.Text = ok and kb and string.format("%d FPS  •  %dMB", fps, math.floor(kb / 1024 + 0.5)) or (fps .. " FPS")
         FpsDot.BackgroundColor3 = (fps >= 55 and THEME.Good) or (fps >= 30 and THEME.Warn) or THEME.Bad
     end
 end))
 
--- Shutdown hook
 track(ShutdownEvent.Event:Connect(disconnectAll))
-
--- Initialize stats and initial filter
-refreshStatsUI()
-print("[Mexx Optimize v2.1.0] Loaded. Press RightShift to toggle menu, F8 to restore all.")
+refreshStats()
+print("[Mexx Optimize] Loaded. Nhấn RightShift để mở/tắt menu, F8 để khôi phục gốc.")
